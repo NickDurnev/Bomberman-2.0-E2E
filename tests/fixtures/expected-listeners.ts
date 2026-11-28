@@ -26,7 +26,7 @@ export const EXPECTED_LISTENERS: Record<Checkpoint, Record<string, number>> = {
   playing: {
     ...app,
     ...room,
-    "move player": 1,
+    state: 1,
     "teleport player": 1,
     "show bomb": 1,
     "detonate bomb": 1,
