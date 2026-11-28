@@ -4,9 +4,9 @@ import { hookListeners } from "./hook";
 
 type Checkpoint = "lobby" | "pending" | "playing" | "restart-modal";
 
-// Socket listeners that are always mounted (src/components/Socket.tsx):
-// connect (identity + status) and disconnect.
-const app = { connect: 2, disconnect: 1 };
+// Socket listeners that are always mounted: connect (identity + status) and
+// disconnect (src/components/Socket.tsx), connect_error (src/utils/socket.ts).
+const app = { connect: 2, connect_error: 1, disconnect: 1 };
 
 // Pending.tsx on /pending/:id, EndGameModal.tsx on /game/:id.
 const room = { "update game": 1, "start timer": 1, "launch game": 1 };
