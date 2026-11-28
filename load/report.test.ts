@@ -18,8 +18,7 @@ const flat = (ms: number): Summary => ({
 const metrics = (players: number): StepMetrics => ({
   players,
   echo: flat(40),
-  bomb: flat(45),
-  fuse: flat(3),
+  gap: flat(36),
   baselineMs: 30,
   lostPct: 0,
   disconnects: 0,
@@ -71,11 +70,12 @@ test("finalLine ignores green steps after the first non-green one", () => {
   );
 });
 
-test("formatRow shows players, echo and the verdict", () => {
+test("formatRow shows players, echo, state gap and the verdict", () => {
   const row = formatRow(metrics(6), "green");
   assert.match(row, /^\s*6\b/);
   assert.match(row, /GREEN/);
   assert.match(row, /40/);
+  assert.match(row, /\|\s+36 \|/);
 });
 
 test("report base name has date, host and map", () => {

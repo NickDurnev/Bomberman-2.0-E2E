@@ -1,73 +1,71 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Recorder } from "./recorder.ts";
+import { percentile } from "./stats.ts";
 
-test("echo latency is the echo time minus the send time", () => {
+test("echo pairs input seq with the first covering state", () => {
   const r = new Recorder();
-  r.sentMove(10, 20, 1000);
-  r.echoMove(10, 20, 1042);
-  assert.deepEqual(r.result().echo, [42]);
+  r.sentInput(1, 1000);
+  r.sentInput(2, 1033);
+  r.sentInput(3, 1067);
+  // The server has applied seq 1 only.
+  r.state(1, 1040);
+  // A state that skips seq 2 covers it too: the server applied both.
+  r.state(3, 1100);
+  const result = r.result();
+  assert.deepEqual(result.echo, [40, 67, 33]);
+  assert.equal(result.inputsSent, 3);
+  assert.equal(result.inputsEchoed, 3);
 });
 
-test("recorder matches duplicate positions in send order", () => {
+test("a state with an older seq echoes nothing", () => {
   const r = new Recorder();
-  r.sentMove(5, 5, 0);
-  r.sentMove(5, 5, 100);
-  r.echoMove(5, 5, 30);
-  r.echoMove(5, 5, 140);
-  const result = r.result();
-  assert.deepEqual(result.echo, [30, 40]);
-  assert.equal(result.movesSent, 2);
-  assert.equal(result.movesEchoed, 2);
+  r.sentInput(5, 0);
+  r.state(4, 10);
+  assert.deepEqual(r.result().echo, []);
+  r.state(5, 20);
+  assert.deepEqual(r.result().echo, [20]);
 });
 
-test("an unmatched send counts as lost", () => {
+test("an input with no covering state counts as lost", () => {
   const r = new Recorder();
-  r.sentMove(1, 1, 0);
-  r.sentMove(2, 2, 100);
-  r.echoMove(2, 2, 130);
+  r.sentInput(1, 0);
+  r.sentInput(2, 33);
+  r.state(1, 30);
   const result = r.result();
-  assert.equal(result.movesSent - result.movesEchoed, 1);
+  assert.equal(result.inputsSent - result.inputsEchoed, 1);
   assert.deepEqual(result.echo, [30]);
 });
 
-test("an echo with no matching send is ignored", () => {
+test("a state without an entry for the bot echoes nothing", () => {
   const r = new Recorder();
-  r.echoMove(9, 9, 10);
+  r.sentInput(1, 0);
+  r.state(undefined, 30);
   assert.deepEqual(r.result().echo, []);
-  assert.equal(r.result().movesEchoed, 0);
+  assert.equal(r.result().inputsEchoed, 0);
 });
 
-test("bomb time and fuse lateness", () => {
+test("state gap p95", () => {
   const r = new Recorder();
-  r.sentBomb({ col: 3, row: 4 }, 950);
-  r.shownBomb({ col: 3, row: 4 }, "b1", 2000, 1000);
-  r.detonated("b1", 3115);
-  const result = r.result();
-  assert.deepEqual(result.bomb, [50]);
-  assert.deepEqual(result.fuse, [15]);
+  // 20 states: 19 gaps of 33 ms and one of 80 ms at the end.
+  let at = 0;
+  for (let i = 0; i < 19; i++) {
+    r.state(i + 1, at);
+    at += 33;
+  }
+  r.state(20, at + 47);
+  const { gap } = r.result();
+  assert.equal(gap.length, 19);
+  assert.deepEqual(gap.slice(0, 18), Array(18).fill(33));
+  assert.equal(gap[18], 80);
+  assert.equal(percentile(gap, 95), 80);
 });
 
-test("fuse lateness inside the 100 ms bomb queue tick is 0", () => {
+test("state gap counts states without an entry for the bot", () => {
   const r = new Recorder();
-  r.shownBomb({ col: 1, row: 1 }, "b1", 2000, 1000);
-  r.detonated("b1", 3090);
-  assert.deepEqual(r.result().fuse, [0]);
-});
-
-test("a bomb created but never shown counts in bombsSent only", () => {
-  const r = new Recorder();
-  r.sentBomb({ col: 1, row: 1 }, 0);
-  const result = r.result();
-  assert.equal(result.bombsSent, 1);
-  assert.equal(result.bombsShown, 0);
-  assert.deepEqual(result.bomb, []);
-});
-
-test("a detonation of an unknown bomb is ignored", () => {
-  const r = new Recorder();
-  r.detonated("nope", 10);
-  assert.deepEqual(r.result().fuse, []);
+  r.state(undefined, 0);
+  r.state(undefined, 34);
+  assert.deepEqual(r.result().gap, [34]);
 });
 
 test("disconnects are counted", () => {
@@ -75,11 +73,4 @@ test("disconnects are counted", () => {
   r.disconnect();
   r.disconnect();
   assert.equal(r.result().disconnects, 2);
-});
-
-test("a bomb set off early by a blast is not a fuse sample", () => {
-  const r = new Recorder();
-  r.shownBomb({ col: 1, row: 1 }, "b1", 2000, 1000);
-  r.detonated("b1", 2500);
-  assert.deepEqual(r.result().fuse, []);
 });

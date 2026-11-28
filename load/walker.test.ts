@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { cellCenter, Grid, loadMap, TILE } from "./grid.ts";
-import { nextCell, Walker } from "./walker.ts";
+import { type Cell, cellCenter, Grid, loadMap } from "./grid.ts";
+import {
+  BLOCKED_STATES,
+  KEY_LEFT,
+  KEY_RIGHT,
+  nextCell,
+  Walker,
+} from "./walker.ts";
 
 // Seeded random (mulberry32), so a path is the same on every run.
 const seeded = (seed: number) => () => {
@@ -25,21 +31,11 @@ const corridor = () =>
     ],
   });
 
-test("walker returns null when no neighbour is walkable", () => {
+test("nextCell returns null when no neighbour is walkable", () => {
   const grid = corridor();
   grid.addBomb({ col: 1, row: 1 });
   grid.addBomb({ col: 3, row: 1 });
   assert.equal(nextCell(grid, { col: 2, row: 1 }, null, seeded(1)), null);
-
-  const walker = new Walker(grid, { col: 2, row: 1 }, 150, seeded(1));
-  const first = walker.tick(100);
-  const second = walker.tick(100);
-  assert.equal(first.moved, false);
-  assert.equal(second.moved, false);
-  assert.deepEqual(
-    { x: second.x, y: second.y },
-    cellCenter({ col: 2, row: 1 }),
-  );
 });
 
 test("nextCell avoids going back when another way exists", () => {
@@ -71,58 +67,60 @@ test("nextCell goes back in a dead end", () => {
   );
 });
 
-test("one second at 150 px/s moves 150 px", () => {
-  // A straight 1x12 corridor: no turn, so the distance is easy to read.
-  const grid = Grid.fromTiled({
-    layers: [
-      {
-        name: "Blocks",
-        width: 14,
-        height: 3,
-        data: [
-          ...Array(14).fill(1),
-          1,
-          ...Array(12).fill(6),
-          1,
-          ...Array(14).fill(1),
-        ],
-        properties: { wall: 1, box: 5, empty: 6, max_players: 2 },
-      },
-    ],
-  });
-  const walker = new Walker(grid, { col: 1, row: 1 }, 150, seeded(1));
-  let pos = walker.tick(100);
-  for (let i = 1; i < 10; i++) {
-    pos = walker.tick(100);
+// Feeds `count` states with the bot standing still at the centre of `c`.
+const stand = (walker: Walker, c: Cell, seq: number, count: number) => {
+  const { x, y } = cellCenter(c);
+  for (let i = 0; i < count; i++) {
+    walker.update(x, y, seq);
   }
-  assert.equal(pos.x - cellCenter({ col: 1, row: 1 }).x, 150);
+};
+
+test("the first server position picks a walkable direction", () => {
+  const walker = new Walker(corridor(), seeded(1));
+  assert.equal(walker.keys(1), 0);
+  stand(walker, { col: 1, row: 1 }, 1, 1);
+  // From the corridor's west end the only way is east.
+  assert.equal(walker.keys(2), KEY_RIGHT);
 });
 
-test("the walker stays on walkable cells", () => {
-  const grid = loadMap("default_map");
-  for (const spawn of grid.spawns) {
-    const walker = new Walker(grid, spawn, 150, seeded(spawn.col));
-    for (let i = 0; i < 200; i++) {
-      walker.tick(100);
-      assert.ok(grid.isWalkable(walker.cell()), "stays on walkable cells");
-    }
+test("a direction stays while the server position moves", () => {
+  const walker = new Walker(corridor(), seeded(1));
+  stand(walker, { col: 1, row: 1 }, 1, 1);
+  assert.equal(walker.keys(2), KEY_RIGHT);
+  const { x, y } = cellCenter({ col: 1, row: 1 });
+  for (let i = 1; i <= 10; i++) {
+    walker.update(x + i * 5, y, 2 + i);
+    assert.equal(walker.keys(3 + i), KEY_RIGHT);
   }
 });
 
-test("the same seed gives the same path", () => {
-  const grid = loadMap("default_map");
-  const path = (seed: number) => {
-    const walker = new Walker(grid, grid.spawns[3], 150, seeded(seed));
-    return Array.from({ length: 30 }, () => walker.tick(100));
-  };
-  assert.deepEqual(path(9), path(9));
+test("a blocked bot turns after BLOCKED_STATES unchanged states", () => {
+  const walker = new Walker(corridor(), seeded(1));
+  stand(walker, { col: 1, row: 1 }, 1, 1);
+  assert.equal(walker.keys(2), KEY_RIGHT);
+  // At the east wall: the position stops changing.
+  stand(walker, { col: 3, row: 1 }, 2, 1);
+  stand(walker, { col: 3, row: 1 }, 3, BLOCKED_STATES - 1);
+  assert.equal(walker.keys(10), KEY_RIGHT, "not blocked yet");
+  stand(walker, { col: 3, row: 1 }, 4, 1);
+  assert.equal(walker.keys(11), KEY_LEFT, "turns back in the dead end");
 });
 
-test("avoid turns the walker away from a cell", () => {
+test("states before the new direction applies do not count as blocked", () => {
+  const walker = new Walker(corridor(), seeded(1));
+  stand(walker, { col: 1, row: 1 }, 1, 1);
+  // Seq 5 is the first input with KEY_RIGHT.
+  walker.keys(5);
+  // The server still reports seq 4 and the old (no-key) position.
+  stand(walker, { col: 1, row: 1 }, 4, BLOCKED_STATES + 2);
+  assert.equal(walker.keys(6), KEY_RIGHT);
+});
+
+test("a bot with no walkable neighbour sends no keys", () => {
   const grid = corridor();
-  const walker = new Walker(grid, { col: 2, row: 1 }, 150, () => 0);
-  walker.avoid({ col: 1, row: 1 });
-  walker.tick(100);
-  assert.ok(walker.target().col === 3, "goes to the far side");
-  assert.equal(TILE, 35);
+  grid.addBomb({ col: 1, row: 1 });
+  grid.addBomb({ col: 3, row: 1 });
+  const walker = new Walker(grid, seeded(1));
+  stand(walker, { col: 2, row: 1 }, 1, BLOCKED_STATES + 1);
+  assert.equal(walker.keys(2), 0);
 });

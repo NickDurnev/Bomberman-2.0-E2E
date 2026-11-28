@@ -1,33 +1,24 @@
 import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { io, type Socket } from "socket.io-client";
-import { type Cell, type Grid, spawnCell, TILE } from "./grid.ts";
+import type { Grid } from "./grid.ts";
 import type { Recorder } from "./recorder.ts";
+import { TICK_MS } from "./verdict.ts";
 import { Walker } from "./walker.ts";
 
-// Values from Bomberman-2.0/src/utils/constants.ts.
-const PING = 100;
-const INITIAL_SPEED = 150;
-const INITIAL_BOMBS = 1;
-const BOMBS_SPOIL = 2;
-const PORTAL_DELAY_MS = 2000;
+// Bomberman-2.0-Backend src/constants.ts: the server rejects other versions.
+const PROTOCOL_VERSION = 2;
 const ACK_TIMEOUT_MS = 5000;
 const ECHO_GRACE_MS = 1000;
 
-type PlayerData = { id: string; spawnOnGrid: Cell };
+type PlayerData = { id: string; idx: number };
 export type GameData = {
   id: string;
   players: PlayerData[] | Record<string, PlayerData>;
 };
-type BlastedCell = Cell & {
-  destroyed: boolean;
-  spoil: { id: string } | null;
-  portal: { id: string } | null;
-};
+// One `state` entry: [idx, x, y, seq].
+type StateData = { t: number; p: Array<[number, number, number, number]> };
 
-type Listener = Parameters<Socket["on"]>[1];
-
-const key = (c: Cell) => `${c.col},${c.row}`;
 const players = (g: GameData) => Object.values(g.players);
 
 export type BotOptions = {
@@ -59,7 +50,12 @@ export class Bot {
       autoConnect: false,
       reconnection: false,
       transports: ["websocket"],
-      auth: { socketId: this.id, name: this.name, picture: "" },
+      auth: {
+        socketId: this.id,
+        name: this.name,
+        picture: "",
+        protocol: PROTOCOL_VERSION,
+      },
     });
     this.socket.on("disconnect", reason => {
       if (!this.closing) {
@@ -144,7 +140,9 @@ export class Bot {
     this.socket.disconnect();
   }
 
-  // Plays like a real client for `durationMs`: walks, bombs, picks spoils.
+  // Plays like a real client for `durationMs`: one movement `input` per
+  // server tick, steered by the bot's own position in `state`. Bots never
+  // bomb: a bombing bot dies, ends the match early and writes stats.
   async play(
     gameId: string,
     durationMs: number,
@@ -153,191 +151,50 @@ export class Bot {
     const me =
       this.launched && players(this.launched).find(p => p.id === this.id);
     if (!me) {
-      throw new Error(`${this.name}: not in the launched game`);
+      throw new Error(`${this.name}: not in ${gameId}`);
     }
-    const walker = new Walker(
-      this.grid,
-      spawnCell(me.spawnOnGrid),
-      INITIAL_SPEED,
-      this.random,
-    );
-    const bombs = new Map<string, { cell: Cell; owner: string }>();
-    const spoils = new Map<string, string>();
-    const portals = new Map<string, string>();
-    const reported = new Set<string>();
-    let maxBombs = INITIAL_BOMBS;
-    let activeBombs = 0;
-    let nextBombAt = performance.now() + 2000 + this.random() * 2000;
-    let lastPortalAt = 0;
-
-    const handlers: Array<[string, (...args: never[]) => void]> = [
-      [
-        "move player",
-        (d: { player_id: string; x: number; y: number }) => {
-          if (d.player_id === this.id) {
-            this.recorder.echoMove(d.x, d.y, performance.now());
-          }
-        },
-      ],
-      [
-        "show bomb",
-        (d: {
-          bomb_id: string;
-          playerId: string;
-          col: number;
-          row: number;
-          delay: number;
-        }) => {
-          const cell = { col: d.col, row: d.row };
-          this.grid.addBomb(cell);
-          bombs.set(d.bomb_id, { cell, owner: d.playerId });
-          if (d.playerId === this.id) {
-            this.recorder.shownBomb(
-              cell,
-              d.bomb_id,
-              d.delay,
-              performance.now(),
-            );
-          }
-        },
-      ],
-      [
-        "detonate bomb",
-        (d: {
-          bomb_id: string;
-          playerId: string;
-          blastedCells: BlastedCell[];
-        }) => {
-          const bomb = bombs.get(d.bomb_id);
-          if (bomb) {
-            this.grid.removeBomb(bomb.cell);
-            bombs.delete(d.bomb_id);
-          }
-          if (d.playerId === this.id) {
-            this.recorder.detonated(d.bomb_id, performance.now());
-            activeBombs = Math.max(0, activeBombs - 1);
-          }
-          for (const c of d.blastedCells) {
-            if (c.destroyed) {
-              this.grid.clearBox(c);
-            }
-            if (c.spoil) {
-              spoils.set(key(c), c.spoil.id);
-            }
-            if (c.portal) {
-              portals.set(key(c), c.portal.id);
-            }
-            // A blast that reaches another bomb sets it off, as the client does.
-            for (const [id, other] of bombs) {
-              if (key(other.cell) === key(c) && !reported.has(id)) {
-                reported.add(id);
-                this.socket.emit("detonate bomb by blast", {
-                  bomb_id: id,
-                  gameId,
-                  playerId: other.owner,
-                });
-              }
-            }
-          }
-        },
-      ],
-      [
-        "spoil was picked",
-        (d: { player_id: string; spoil_id: string; spoil_type: number }) => {
-          for (const [cell, id] of spoils) {
-            if (id === d.spoil_id) {
-              spoils.delete(cell);
-            }
-          }
-          if (d.player_id === this.id && d.spoil_type === BOMBS_SPOIL) {
-            maxBombs++;
-          }
-        },
-      ],
-      [
-        "teleport player",
-        (d: { player_id: string; x: number; y: number }) => {
-          if (d.player_id === this.id) {
-            walker.reset({
-              col: Math.floor(d.x / TILE),
-              row: Math.floor(d.y / TILE),
-            });
-          }
-        },
-      ],
-    ];
-    for (const [event, fn] of handlers) {
-      this.socket.on(event, fn as Listener);
-    }
-
-    let last = performance.now();
-    const tick = () => {
+    const walker = new Walker(this.grid, this.random);
+    const onState = (d: StateData) => {
       const now = performance.now();
-      const pos = walker.tick(now - last);
-      last = now;
-      if (pos.moved) {
-        this.recorder.sentMove(pos.x, pos.y, now);
-        this.socket.emit("update player position", {
-          playerId: this.id,
-          gameId,
-          x: pos.x,
-          y: pos.y,
-        });
-      }
-      const cell = walker.cell();
-      const spoilId = spoils.get(key(cell));
-      if (spoilId) {
-        spoils.delete(key(cell));
-        this.socket.emit("pick up spoil", {
-          spoil_id: spoilId,
-          playerId: this.id,
-          gameId,
-        });
-      }
-      const portalId = portals.get(key(cell));
-      if (portalId && now - lastPortalAt > PORTAL_DELAY_MS) {
-        lastPortalAt = now;
-        this.socket.emit("use portal", {
-          portal_id: portalId,
-          playerId: this.id,
-          gameId,
-        });
-      }
-      if (now >= nextBombAt) {
-        nextBombAt = now + 2000 + this.random() * 2000;
-        if (activeBombs < maxBombs && !this.grid.hasBomb(cell)) {
-          activeBombs++;
-          this.recorder.sentBomb(cell, now);
-          this.socket.emit("create bomb", {
-            playerId: this.id,
-            gameId,
-            ...cell,
-          });
-          walker.avoid(cell);
-        }
+      const entry = d.p.find(e => e[0] === me.idx);
+      this.recorder.state(entry?.[3], now);
+      if (entry) {
+        walker.update(entry[1], entry[2], entry[3]);
       }
     };
+    this.socket.on("state", onState);
 
-    const interval = setInterval(tick, PING);
+    let seq = 0;
+    let due = performance.now();
+    let timer: NodeJS.Timeout | undefined;
+    const send = () => {
+      seq++;
+      const now = performance.now();
+      this.recorder.sentInput(seq, now);
+      this.socket.emit("input", { seq, keys: walker.keys(seq) });
+      // Paced on a fixed schedule, so the rate stays at 30 Hz on average.
+      // After a long stall, start again from now instead of a burst.
+      due = Math.max(due + TICK_MS, now);
+      timer = setTimeout(send, due - performance.now());
+    };
+    send();
     try {
       await new Promise<void>(resolve => {
         if (abort?.aborted) {
           resolve();
           return;
         }
-        const timer = setTimeout(resolve, durationMs);
+        const end = setTimeout(resolve, durationMs);
         abort?.addEventListener("abort", () => {
-          clearTimeout(timer);
+          clearTimeout(end);
           resolve();
         });
       });
     } finally {
-      clearInterval(interval);
-      // Let the echoes of the last moves arrive before the listeners go.
+      clearTimeout(timer);
+      // Let the states that cover the last inputs arrive.
       await new Promise(resolve => setTimeout(resolve, ECHO_GRACE_MS));
-      for (const [event, fn] of handlers) {
-        this.socket.off(event, fn as Listener);
-      }
+      this.socket.off("state", onState);
     }
   }
 }

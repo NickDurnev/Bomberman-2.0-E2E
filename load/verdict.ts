@@ -1,5 +1,8 @@
 import { type Summary, serverShare } from "./stats.ts";
 
+// The server tick (30 Hz): the normal time between two `state` events.
+export const TICK_MS = 1000 / 30;
+
 export type Verdict = "green" | "amber" | "red";
 
 export type Thresholds = {
@@ -38,9 +41,10 @@ export type ServerMetrics = {
 
 export type StepMetrics = {
   players: number;
+  // input → first `state` that covers its seq.
   echo: Summary;
-  bomb: Summary;
-  fuse: Summary;
+  // Time between two `state` events at one bot.
+  gap: Summary;
   baselineMs: number;
   lostPct: number;
   disconnects: number;
@@ -62,12 +66,14 @@ const worst = (verdicts: Verdict[]): Verdict =>
   verdicts.reduce((a, b) => (RANK[b] > RANK[a] ? b : a), "green");
 
 export function classify(m: StepMetrics, t: Thresholds): Verdict {
-  if (m.echo.count === 0 || m.disconnects > 0) {
+  if (m.echo.count === 0 || m.gap.count === 0 || m.disconnects > 0) {
     return "red";
   }
   const verdicts: Verdict[] = [
     level(serverShare(m.echo.p95, m.baselineMs), t.greenMs, t.amberMs),
-    m.fuse.count === 0 ? "green" : level(m.fuse.p95, t.greenMs, t.amberMs),
+    // State gap p95 minus the tick; the limits move instead, so no float
+    // rounding decides a limit case.
+    level(m.gap.p95, t.greenMs + TICK_MS, t.amberMs + TICK_MS),
     m.lostPct === 0 ? "green" : m.lostPct < 1 ? "amber" : "red",
   ];
   const s = m.server;
