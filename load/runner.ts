@@ -210,18 +210,16 @@ export function metricsFrom(
   botCpuPct: number,
   server?: ServerMetrics,
 ): StepMetrics {
-  const all = <K extends "echo" | "bomb" | "fuse">(k: K) =>
-    results.flatMap(r => r[k]);
-  const sum = (k: "movesSent" | "movesEchoed" | "disconnects") =>
+  const all = (k: "echo" | "gap") => results.flatMap(r => r[k]);
+  const sum = (k: "inputsSent" | "inputsEchoed" | "disconnects") =>
     results.reduce((a, r) => a + r[k], 0);
-  const sent = sum("movesSent");
+  const sent = sum("inputsSent");
   return {
     players,
     echo: summarize(all("echo")),
-    bomb: summarize(all("bomb")),
-    fuse: summarize(all("fuse")),
+    gap: summarize(all("gap")),
     baselineMs,
-    lostPct: sent === 0 ? 0 : ((sent - sum("movesEchoed")) / sent) * 100,
+    lostPct: sent === 0 ? 0 : ((sent - sum("inputsEchoed")) / sent) * 100,
     disconnects: sum("disconnects"),
     botCpuPct,
     server,

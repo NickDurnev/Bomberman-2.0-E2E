@@ -6,6 +6,7 @@ import {
   DEFAULT_THRESHOLDS,
   type ServerMetrics,
   type StepMetrics,
+  TICK_MS,
 } from "./verdict.ts";
 
 const flat = (ms: number): Summary => ({
@@ -31,8 +32,7 @@ const goodServer: ServerMetrics = {
 const step = (over: Partial<StepMetrics> = {}, share = 10): StepMetrics => ({
   players: 4,
   echo: flat(30 + share),
-  bomb: flat(40),
-  fuse: flat(5),
+  gap: flat(TICK_MS + 5),
   baselineMs: 30,
   lostPct: 0,
   disconnects: 0,
@@ -55,9 +55,17 @@ test("echo share above amber is red", () => {
   assert.equal(classify(step({}, 101), t), "red");
 });
 
-test("fuse lateness follows the same limits", () => {
-  assert.equal(classify(step({ fuse: flat(51) }), t), "amber");
-  assert.equal(classify(step({ fuse: flat(101) }), t), "red");
+test("state gap p95 above the tick follows the same limits", () => {
+  assert.equal(classify(step({ gap: flat(TICK_MS + 50) }), t), "green");
+  assert.equal(classify(step({ gap: flat(TICK_MS + 51) }), t), "amber");
+  assert.equal(classify(step({ gap: flat(TICK_MS + 101) }), t), "red");
+});
+
+test("a step with no state gaps is red", () => {
+  assert.equal(
+    classify(step({ gap: { ...flat(Number.NaN), count: 0 } }), t),
+    "red",
+  );
 });
 
 test("small losses are amber, larger losses are red", () => {

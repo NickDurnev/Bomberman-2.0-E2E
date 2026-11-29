@@ -1,4 +1,15 @@
-import { type Cell, cellCenter, type Grid, TILE } from "./grid.ts";
+import { type Cell, type Grid, TILE } from "./grid.ts";
+
+// Input key bits (Bomberman-2.0-Backend src/constants.ts). Bots never set
+// KEY_BOMB.
+export const KEY_UP = 1;
+export const KEY_DOWN = 2;
+export const KEY_LEFT = 4;
+export const KEY_RIGHT = 8;
+
+// Unchanged server positions, with the current keys applied, that mean the
+// bot is blocked (about 100 ms at 30 Hz).
+export const BLOCKED_STATES = 3;
 
 const NEIGHBOURS = [
   { col: 1, row: 0 },
@@ -29,98 +40,75 @@ export function nextCell(
   return pool[Math.floor(random() * pool.length)];
 }
 
-// Moves a bot from tile centre to tile centre, like a player who holds one
-// arrow key at a time.
+const keyTo = (from: Cell, to: Cell): number => {
+  if (to.col > from.col) {
+    return KEY_RIGHT;
+  }
+  if (to.col < from.col) {
+    return KEY_LEFT;
+  }
+  return to.row > from.row ? KEY_DOWN : KEY_UP;
+};
+
+// The cell behind a bot that moved with `key` into `c`.
+const behind = (c: Cell, key: number): Cell | null => {
+  switch (key) {
+    case KEY_RIGHT:
+      return { col: c.col - 1, row: c.row };
+    case KEY_LEFT:
+      return { col: c.col + 1, row: c.row };
+    case KEY_DOWN:
+      return { col: c.col, row: c.row - 1 };
+    case KEY_UP:
+      return { col: c.col, row: c.row + 1 };
+    default:
+      return null;
+  }
+};
+
+// Random walk on server positions. The bot holds one arrow key until the
+// server reports it blocked, then picks a random walkable neighbour of its
+// cell, and goes back only in a dead end.
 export class Walker {
-  private x: number;
-  private y: number;
-  private current: Cell;
-  private previous: Cell | null = null;
-  private goal: Cell | null = null;
   private readonly grid: Grid;
-  private readonly speedPxPerS: number;
   private readonly random: () => number;
+  private key = 0;
+  private changed = false;
+  // The first input seq sent with the current key.
+  private keySeq = 0;
+  private last: { x: number; y: number } | null = null;
+  private still = 0;
 
-  constructor(
-    grid: Grid,
-    start: Cell,
-    speedPxPerS = 150,
-    random: () => number = Math.random,
-  ) {
+  constructor(grid: Grid, random: () => number = Math.random) {
     this.grid = grid;
-    this.speedPxPerS = speedPxPerS;
     this.random = random;
-    this.current = start;
-    ({ x: this.x, y: this.y } = cellCenter(start));
   }
 
-  tick(dtMs: number): { x: number; y: number; moved: boolean } {
-    let budget = (this.speedPxPerS * dtMs) / 1000;
-    let moved = false;
-    while (budget > 1e-9) {
-      if (!this.goal || !this.grid.isWalkable(this.goal)) {
-        // A bomb can appear on the target: turn back to the current tile.
-        this.goal = this.goal
-          ? this.current
-          : nextCell(this.grid, this.current, this.previous, this.random);
-        if (!this.goal) {
-          break;
-        }
-      }
-      const target = cellCenter(this.goal);
-      const dist = Math.abs(target.x - this.x) + Math.abs(target.y - this.y);
-      const step = Math.min(budget, dist);
-      if (step > 0) {
-        this.x +=
-          Math.sign(target.x - this.x) *
-          Math.min(step, Math.abs(target.x - this.x));
-        this.y +=
-          Math.sign(target.y - this.y) *
-          Math.min(step, Math.abs(target.y - this.y));
-        moved = true;
-      }
-      budget -= step;
-      if (step === dist) {
-        if (!same(this.goal, this.current)) {
-          this.previous = this.current;
-        }
-        this.current = this.goal;
-        this.goal = nextCell(
-          this.grid,
-          this.current,
-          this.previous,
-          this.random,
-        );
-        if (!this.goal) {
-          break;
-        }
-      }
+  // The keys for the input with `seq`. Call once per input, in seq order.
+  keys(seq: number): number {
+    if (this.changed) {
+      this.changed = false;
+      this.keySeq = seq;
     }
-    return { x: this.x, y: this.y, moved };
+    return this.key;
   }
 
-  // The tile under the bot's centre.
-  cell(): Cell {
-    return { col: Math.floor(this.x / TILE), row: Math.floor(this.y / TILE) };
-  }
-
-  target(): Cell {
-    return this.goal ?? this.current;
-  }
-
-  // After a bomb: never step back onto `c` while another way exists.
-  avoid(c: Cell): void {
-    this.previous = c;
-    if (same(this.goal, c) || !this.goal) {
-      this.goal = nextCell(this.grid, this.current, c, this.random);
+  // The bot's own entry of a `state` event.
+  update(x: number, y: number, seq: number): void {
+    const moved = !this.last || this.last.x !== x || this.last.y !== y;
+    this.last = { x, y };
+    // The server has not applied the current key yet.
+    if (this.changed || seq < this.keySeq) {
+      return;
     }
-  }
-
-  // Teleport: start again from a new tile.
-  reset(c: Cell): void {
-    this.current = c;
-    this.previous = null;
-    this.goal = null;
-    ({ x: this.x, y: this.y } = cellCenter(c));
+    this.still = moved ? 0 : this.still + 1;
+    if (this.key !== 0 && this.still < BLOCKED_STATES) {
+      return;
+    }
+    const cell = { col: Math.floor(x / TILE), row: Math.floor(y / TILE) };
+    const next = nextCell(this.grid, cell, behind(cell, this.key), this.random);
+    this.key = next ? keyTo(cell, next) : 0;
+    this.changed = true;
+    this.still = 0;
   }
 }

@@ -7,7 +7,7 @@ It needs Node 22.18 or later (it runs the `.ts` files directly). Run it by hand 
 ## Run
 
 ```bash
-npm run load -- --url http://localhost:4000 --steps 2,4 --duration 20   # dry run on the local stack
+npm run load -- --url http://localhost:4000 --steps 2,4 --duration 20   # dry run on the local stack (npm run stack:up)
 npm run load                                                           # production, default steps
 ```
 
@@ -23,7 +23,7 @@ Against production the tool asks you to type `yes` (skip with `--yes`). Ctrl+C s
 | `--with-me` | off | Each step waits for you to join the room in a browser; the bots fill the rest. Steps below 3 players are skipped |
 | `--ssh` | `$LOAD_SSH` | `<user>@<droplet-ip>`: read pm2 and machine metrics over SSH |
 | `--pm2-path` | `$HOME/.nvm/versions/node/v22.14.0/bin` | Where `pm2` is on the droplet |
-| `--green-ms`, `--amber-ms` | `50`, `100` | Limits for the server share of the move echo and for fuse lateness |
+| `--green-ms`, `--amber-ms` | `50`, `100` | Limits for the server share of the move echo and for the state gap p95 minus the 33.3 ms tick |
 
 Set `LOAD_SSH` in your shell or in `.env` in this repo (gitignored). Never commit the droplet address.
 
@@ -38,27 +38,30 @@ From your computer, all bots share one network link. Above about 14 bots that li
 
 The workflow allows one run at a time.
 
+## How the bots play
+
+Each bot connects with `protocol: 2` in the handshake `auth` and sends one `input` (`{ seq, keys }`) every 33.3 ms, the server tick. The server simulates the movement, so a bot reads its own position from its entry in `state` (by its `idx` from `launch game`). A bot holds one arrow key until its position stops changing for 3 states (blocked), then picks a random walkable neighbour cell and goes back only in a dead end. Bots never set the bomb bit.
+
 ## What it measures
 
 | Column | Meaning |
 | --- | --- |
-| echo p50/p95/p99 | Time from a bot's `update player position` to its own `move player` echo (ms) |
+| echo p50/p95/p99 | Move echo: time from a bot's `input` with `seq` n to the first `state` whose entry for this bot has `seq` ≥ n (ms). Includes the wait for the next tick (up to 33.3 ms) |
 | srv share | Echo p95 minus the network baseline: the p95 of 20 `check game name` ack round trips on the idle server, measured before each step |
-| bomb p95 | `create bomb` → `show bomb` |
-| fuse p95 | How late `detonate bomb` arrives after `show bomb` + the fuse delay, minus the 100 ms tick of the server's bomb queue; grows when the server event loop is busy |
-| lost % | Moves without an echo |
+| gap p95 | State gap: time between two `state` events at one bot (ms). 33.3 ms when the tick keeps time; grows when the server event loop is busy |
+| lost % | Inputs that no `state` covered |
 | disc | Unexpected disconnects |
 | cpu max, mem MB, loop p95 | pm2 metrics of the `app` process (with `--ssh`), polled every 5 s: each poll starts a pm2 CLI on the droplet |
 | free MB | The droplet's `MemAvailable` (with `--ssh`) |
 
-Verdict: **green** when the server share and fuse p95 are ≤ 50 ms, nothing is lost, no disconnects, app CPU ≤ 70 % and event-loop p95 ≤ 20 ms. **Amber** up to 100 ms, losses below 1 %, CPU ≤ 90 %, event loop ≤ 50 ms. Anything worse is **red**, and so is a pm2 restart of `app`, free memory below 50 MB, or another pm2 process with an event-loop p95 above 50 ms. The run stops after the first red step.
+Verdict: **green** when the server share and the gap p95 minus 33.3 ms are ≤ 50 ms, nothing is lost, no disconnects, app CPU ≤ 70 % and event-loop p95 ≤ 20 ms. **Amber** up to 100 ms, losses below 1 %, CPU ≤ 90 %, event loop ≤ 50 ms. Anything worse is **red**, and so is a pm2 restart of `app`, free memory below 50 MB, or another pm2 process with an event-loop p95 above 50 ms. The run stops after the first red step.
 
 Reports go to `load/results/` (gitignored): a Markdown table and the raw JSON.
 
 ## Production safety
 
 - Bots send no `email` in the handshake, so the server writes no `User` document.
-- Bots never send `player died`, so a match never ends with a win, and the server writes no stats.
+- Bots never place a bomb, so no bot dies, a match never ends with a win, and the server writes no stats.
 - After each match one bot enters the pending room that the match end creates and leaves it, so the server deletes it at once. With `--with-me`, you leave that room yourself.
 - `pm2 jlist` prints the environment of each process. The tool keeps only the metric fields and never prints or saves the raw output.
 - The droplet also runs other services. The verdict turns red when they slow down or memory runs low, and the run stops.

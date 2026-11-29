@@ -8,7 +8,7 @@ export type Row = { m: StepMetrics; v: Verdict };
 const ms = (n: number) => (Number.isNaN(n) ? "-" : n.toFixed(0));
 
 export const HEADER =
-  "  N | echo p50/p95/p99 | srv share | bomb p95 | fuse p95 | lost % | disc | cpu max | mem MB | loop p95 | free MB | verdict";
+  "  N | echo p50/p95/p99 | srv share | gap p95 | lost % | disc | cpu max | mem MB | loop p95 | free MB | verdict";
 
 export function formatRow(m: StepMetrics, v: Verdict): string {
   const s = m.server;
@@ -16,8 +16,7 @@ export function formatRow(m: StepMetrics, v: Verdict): string {
     String(m.players).padStart(3),
     `${ms(m.echo.p50)}/${ms(m.echo.p95)}/${ms(m.echo.p99)}`.padStart(16),
     ms(serverShare(m.echo.p95, m.baselineMs)).padStart(9),
-    ms(m.bomb.p95).padStart(8),
-    ms(m.fuse.p95).padStart(8),
+    ms(m.gap.p95).padStart(7),
     m.lostPct.toFixed(2).padStart(6),
     String(m.disconnects).padStart(4),
     (s ? s.cpuMax.toFixed(0) : "-").padStart(7),
